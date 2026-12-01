@@ -1,6 +1,6 @@
 # PHASE 8.2.1 최종 감사
 
-기준 커밋은 `0ef1c55f9f85fc09c9991239c63e64c5585a093f`다. Java 25와 Paper 26.3으로 검증한다. `PASS`는 명시한 테스트 범위에 적용하며, `IMPLEMENTED`는 실행 경로가 있는 기능, `PARTIAL`은 일부 미검증 또는 미충족, `NOT_RUN`은 미실행, `FAIL`은 기준 미달, `BLOCKED`는 필요 조건 미확보다.
+기준 커밋은 `0ef1c55f9f85fc09c9991239c63e64c5585a093f`다. Java 25 및 공식 Paper 26.3 build 257 STABLE로 설정을 고정한다. 동적 의존성이 빌드 272로 이동한 원격 시도에서는 Maven Central HTTP 429를 관찰했다. `PASS`는 명시한 테스트 범위에 적용하며, `IMPLEMENTED`는 실행 경로가 있는 기능, `PARTIAL`은 일부 미검증 또는 미충족, `NOT_RUN`은 미실행, `FAIL`은 기준 미달, `BLOCKED`는 필요 조건 미확보다.
 
 ## A–K 품질 게이트
 

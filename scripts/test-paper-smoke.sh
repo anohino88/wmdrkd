@@ -14,12 +14,8 @@ fi
 agent='AugmentWild-CI/1.0 (https://github.com/anohino88/wmdrkd)'
 curl --fail --silent --show-error --max-time 30 --user-agent "$agent" \
     https://fill.papermc.io/v3/projects/paper/versions/26.3/builds -o builds.json
-if [[ "${AW_ARENA_BENCHMARK:-0}" == 1 ]]; then
-    jq -e '[.[] | select(.id == 257)]' builds.json > pinned-builds.json
-    mv pinned-builds.json builds.json
-fi
-url=$(jq -er 'first(.[] | select(.channel == "STABLE") | .downloads["server:default"].url)' builds.json)
-sha=$(jq -er 'first(.[] | select(.channel == "STABLE") | .downloads["server:default"].checksums.sha256)' builds.json)
+url=$(jq -er 'first(.[] | select(.channel == "STABLE" and .id == 257) | .downloads["server:default"].url)' builds.json)
+sha=$(jq -er 'first(.[] | select(.channel == "STABLE" and .id == 257) | .downloads["server:default"].checksums.sha256)' builds.json)
 [[ "$url" == https://fill-data.papermc.io/* && "$sha" =~ ^[0-9a-f]{64}$ ]]
 curl --fail --silent --show-error --max-time 60 "$url" -o paper.jar
 printf '%s  paper.jar\n' "$sha" | sha256sum -c -
