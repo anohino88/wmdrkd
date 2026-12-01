@@ -423,3 +423,9 @@ PHASE 2B의 GitHub Actions #6에서 Java 버전 확인, `./gradlew clean build -
 - 보급의 기존 보상과 월드 복구 규칙, 기존 증강·GUI·HUD·VFX를 유지했다. 출처를 확정하지 못한 보급 소비는 UNCLASSIFIED다.
 - 결과 원장의 중복·권한·재시도·손상 격리를 검사했다. Paper 재시작 조회와 16인 측정은 최종 SHA의 Actions에서 확인한다. `REAL_CLIENT_VERIFIED=NOT_RUN`.
 - [진행 기록](docs/phase821-progress-ko.md#part-4--analytics--operations) · [화면·스키마·복구](docs/art821/part4/)
+
+### PHASE 8.2.1 PART 5 · FINAL INTEGRATION
+
+- 기준 `0ef1c55`. 종료 결과와 통계 원본의 커밋 경계를 통합하고, 8개 경계에서 격리 JVM의 강제 종료 후 결과와 통계를 대조했다.
+- 시야와 위험 표시를 보존하며 틱 내 좌표·환경값을 재사용한다. 6개 모션을 보완했다. 동일 조건 3버전·5회 반복과 JFR, JAR·공개 ZIP 검증 및 배포 후보를 같은 SHA의 Actions에 기록한다.
+- [최종 요구사항 및 품질 게이트](docs/phase821-final-audit-ko.md) · [오프라인 비교 및 운영·촬영 절차](docs/art821/part5/). `REAL_CLIENT_VERIFIED=NOT_RUN`, `RELEASE_STATUS=BLOCKED`.

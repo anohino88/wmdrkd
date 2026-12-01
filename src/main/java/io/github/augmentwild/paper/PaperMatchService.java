@@ -112,7 +112,7 @@ public final class PaperMatchService implements Listener {
         this.settings = settings;
         int retention = Math.clamp(plugin.getConfig().getInt("telemetry-retention-days",90),1,3650);
         analytics = new AugmentHistory(plugin.getDataFolder().toPath().resolve("analytics"),plugin.getLogger(),retention);
-        archive = new MatchArchive(plugin.getDataFolder().toPath().resolve("match-history"),retention,plugin.getLogger());
+        archive = new MatchArchive(plugin.getDataFolder().toPath().resolve("match-history"),retention,plugin.getLogger(),analytics);
         rulesFingerprint = rulesFingerprint(plugin, settings);
         overhead = new PaperOverheadHealth(plugin, this::augmentActive);
         this.search = search;
@@ -857,8 +857,8 @@ public final class PaperMatchService implements Listener {
     public void shutdown() {
         clearMatch();
         intel.shutdown();
-        analytics.close();
         archive.close();
+        analytics.close();
     }
 
     private void clearMatch() {
@@ -890,8 +890,6 @@ public final class PaperMatchService implements Listener {
             var result = session.cancel();
             if (session.state() == MatchState.ENDING) session.transition(MatchState.CLEANUP);
             if (played) {
-                if (!soloLab && labWorld == null && entrants.size() >= 2 && result.outcome() != GameSession.Outcome.CANCELLED)
-                    analytics.append(session.matchId(),entrants.size(),telemetry.augments().snapshot(result.winner()),AugmentHistory.CURRENT);
                 archiveResult(result);
                 Player victor = result.winner() == null ? null : plugin.getServer().getPlayer(result.winner());
                 if (victor != null) killEffect(victor,"최종 우승",org.bukkit.Sound.UI_TOAST_CHALLENGE_COMPLETE,org.bukkit.Particle.END_ROD);
@@ -1214,7 +1212,8 @@ public final class PaperMatchService implements Listener {
             var end = java.time.Instant.now();
             archive.append(new MatchArchive.Result(session.matchId(),plugin.getPluginMeta().getVersion(),rulesFingerprint,
                     end.isBefore(startedAt) ? end : startedAt,end,mode,outcome,result.winner(),clock.elapsedSeconds(),rows,
-                    telemetry.supplyEvents()));
+                    telemetry.supplyEvents()),mode == MatchArchive.Mode.NORMAL && rows.size() >= 2
+                            && outcome != MatchArchive.Outcome.CANCELLED ? telemetry.augments().snapshot(result.winner()) : null);
         } catch (RuntimeException failure) {
             plugin.getLogger().log(Level.WARNING,"경기 결과 스냅샷 실패 " + session.matchId(),failure);
         } finally { archiveSnapshotNanos = System.nanoTime()-begin; }

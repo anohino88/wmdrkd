@@ -196,13 +196,11 @@ final class CombatFeedback implements Listener {
         var event = hud.event(source == null ? null : source.getUniqueId(),sample.victim.getUniqueId(),
                 sample.source,kind,e.getCause().name(),augment,active ? augment : null,sample.root,
                 sample.original,sample.finalDamage,sample.armor,sample.blocking,hp,absorption,shield,0,e.isCancelled(),false,sample.critical,sample.blocked,unknown);
-        String amounts = " · 체력 " + fmt(hp) + " · 흡수 " + fmt(absorption) + " · 보호막 " + fmt(shield)
-                + (event.cancelled() ? " · 취소" : unknown ? " · UNCLASSIFIED" : "");
         if (sample.victim instanceof Player victim) {
-            hud.record(victim,event,"피격 · " + sample.source + amounts);
+            hud.recordDamage(victim,event,"피격 · " + sample.source);
             if (event.applied()) onConfirmed.accept(event,sample.impact);
         }
-        if (sample.owner != null) hud.record(sample.owner,event,"공격 · " + sample.victim.getName() + amounts);
+        if (sample.owner != null) hud.recordDamage(sample.owner,event,"공격 · " + sample.victim.getName());
         records++;
         if (unknown) unclassified++;
         journalNanos += System.nanoTime()-begin;

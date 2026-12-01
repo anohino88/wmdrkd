@@ -237,18 +237,19 @@ def exercise(command, log):
         ledger = log.parent / "plugins/AugmentWild/used-regions.yml"
         ledger.unlink()
 
-        more = [connect(n,wait_ready=False) for n in range(3,16)]
-        for client in more:
-            ready(client)
-        start_match(16,16)
-        stop_match()
-        ledger.unlink()
+        for start,end in ((3,4),(4,8),(8,16)):
+            more = [connect(n,wait_ready=False) for n in range(start,end)]
+            for client in more:
+                ready(client)
+            start_match(end,end)
+            stop_match()
+            ledger.unlink()
         connect(16)
         start_match(16,16,overflow=1)
         stop_match()
         if any(client.failure and not client.closed.is_set() for client in clients):
             raise RuntimeError("A fixture client disconnected unexpectedly")
-        print("AW_PAPER_START_CLIENTS_PASS solo=1 normal=2 capped=16 online=17 optout=true late_join=true prep_disconnect=true restore=true",
+        print("AW_PAPER_START_CLIENTS_PASS solo=1 normal=2,4,8 capped=16 online=17 optout=true late_join=true prep_disconnect=true restore=true",
               flush=True)
     finally:
         for client in clients:
@@ -292,8 +293,8 @@ def verify_archive(command, log):
 
     folders = log.parent / "plugins/AugmentWild"
     saves = sorted((folders / "match-history").glob("*.tsv"))
-    if len(saves) != 4:
-        raise AssertionError(f"Expected four actual stopped match snapshots, found {len(saves)}")
+    if len(saves) != 6:
+        raise AssertionError(f"Expected six actual stopped match snapshots, found {len(saves)}")
     headers = [path.read_text().splitlines()[0].split("\t") for path in saves]
     if {row[6] for row in headers} != {"PRACTICE", "NORMAL"} or any(row[7] != "CANCELLED" for row in headers):
         raise AssertionError(f"Unexpected saved mode or outcome: {headers}")

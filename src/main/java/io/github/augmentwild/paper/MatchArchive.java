@@ -1,6 +1,7 @@
 package io.github.augmentwild.paper;
 
 import java.io.IOException;
+import io.github.augmentwild.domain.AugmentTelemetry.Snapshot;
 import java.nio.file.*;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -48,34 +49,53 @@ final class MatchArchive implements AutoCloseable {
                     .collect(java.util.stream.Collectors.toUnmodifiableMap(PlayerResult::id,PlayerResult::rank)));
         }
     }
+    private record Stored(Result result,List<String> statistics) {}
+    private record Pending(Result result,Snapshot statistics) {}
     private final Path directory;
+    private final AugmentHistory analytics;
+    private final Consumer<String> checkpoint;
     private final int retentionDays;
     private final Logger logger;
     private final ThreadPoolExecutor worker = new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(LIMIT),Thread.ofPlatform().name("AugmentWild match archive").factory());
-    private final Map<UUID,Result> pending = new LinkedHashMap<>();
+    private final Map<UUID,Pending> pending = new LinkedHashMap<>();
     private final Map<UUID,Header> index = new ConcurrentHashMap<>();
     private volatile String status = "CHECKING";
     private volatile long writes, diskNanos;
     private volatile Instant checked;
-    private volatile int isolated;
+    private volatile int isolated, incompleteLegacy;
+    private volatile long orphanStatistics;
 
     MatchArchive(Path directory, int retentionDays, Logger logger) {
+        this(directory,retentionDays,logger,null,ignored -> {});
+    }
+
+    MatchArchive(Path directory,int retentionDays,Logger logger,AugmentHistory analytics) {
+        this(directory,retentionDays,logger,analytics,ignored -> {});
+    }
+
+    MatchArchive(Path directory,int retentionDays,Logger logger,AugmentHistory analytics,Consumer<String> checkpoint) {
         this.directory = directory;
+        this.analytics = analytics;
+        this.checkpoint = checkpoint;
         this.retentionDays = retentionDays;
         this.logger = logger;
         worker.execute(this::load);
     }
 
-    synchronized boolean append(Result match) {
+    boolean append(Result match) { return append(match,null); }
+
+    synchronized boolean append(Result match,Snapshot statistics) {
+        if (statistics != null && !operating(match)) throw new IllegalArgumentException("Statistics require a completed operating match");
         if (index.containsKey(match.id()) || pending.containsKey(match.id())) return true;
         if (pending.size() >= LIMIT) {
             status = "FAIL · 저장 대기열 포화";
             logger.severe("Match archive rejected result " + match.id());
             return false;
         }
-        pending.put(match.id(),match);
-        schedule(() -> save(match));
+        var change = new Pending(match,statistics);
+        pending.put(match.id(),change);
+        schedule(() -> save(change));
         return true;
     }
 
@@ -96,7 +116,7 @@ final class MatchArchive implements AutoCloseable {
         synchronized (this) {
             return status + " · 검사 " + (checked == null ? "미완료" : checked) + " · 미저장 " + pending.size()
                     + " · 대기 " + worker.getQueue().size() + " · 격리 " + isolated + " · 저장 " + writes
-                    + " · 최근 기록 ms " + String.format(Locale.ROOT,"%.2f",diskNanos/1e6);
+                    + " · 이전 형식 통계 누락 " + incompleteLegacy + " · 결과 없는 통계 " + orphanStatistics + " · 최근 기록 ms " + String.format(Locale.ROOT,"%.2f",diskNanos/1e6);
         }
     }
 
@@ -113,7 +133,7 @@ final class MatchArchive implements AutoCloseable {
             try {
                 var file = path(match);
                 if (Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS)) {
-                    var saved = read(file);
+                    var saved = read(file).result();
                     if (!expired(saved.ended()) && (admin || saved.players().containsKey(viewer))) result = saved;
                 }
             } catch (IOException | RuntimeException failure) {
@@ -126,18 +146,27 @@ final class MatchArchive implements AutoCloseable {
     private Path path(UUID id) { return directory.resolve(id + ".tsv"); }
     private boolean expired(Instant ended) { return ended.isBefore(Instant.now().minus(retentionDays,ChronoUnit.DAYS)); }
 
-    private void save(Result result) {
+    private void save(Pending change) {
+        var result = change.result();
         synchronized (this) { if (!pending.containsKey(result.id())) return; }
+        checkpoint.accept("QUEUED");
         long started = System.nanoTime();
         for (int attempt = 0; attempt < 2; attempt++) {
             try {
                 Files.createDirectories(directory);
                 Path file = path(result.id());
-                if (!Files.exists(file,LinkOption.NOFOLLOW_LINKS)) AugmentHistory.write(file,encode(result));
-                Result saved = read(file);
-                addIndex(new Header(saved));
+                if (!Files.exists(file,LinkOption.NOFOLLOW_LINKS)) {
+                    var statistics = change.statistics() == null ? List.<String>of() :
+                            AugmentHistory.bundled(result.id(),result.players().size(),result.ended(),change.statistics());
+                    AugmentHistory.write(file,encode(result,statistics),checkpoint);
+                }
+                Stored saved = read(file);
+                checkpoint.accept("HISTORY_ONLY");
+                publish(saved);
+                addIndex(new Header(saved.result()));
                 for (var row : index.values()) {
                     if (expired(row.ended)) {
+                        checkpoint.accept("PRUNE");
                         Files.deleteIfExists(path(row.id));
                         index.remove(row.id,row);
                     }
@@ -160,14 +189,27 @@ final class MatchArchive implements AutoCloseable {
                 .ifPresent(oldest -> index.remove(oldest.id,oldest));
     }
 
+    private static boolean operating(Result result) {
+        return result.mode() == Mode.NORMAL && result.outcome() != Outcome.CANCELLED && result.players().size() >= 2;
+    }
+
+    private void publish(Stored saved) throws IOException {
+        if (analytics != null && !saved.statistics().isEmpty() && !analytics.hasFile(saved.result().id()))
+            analytics.replay(saved.result().id(),saved.statistics());
+    }
+
     private void load() {
         try {
             Files.createDirectories(directory);
+            try (var abandoned = Files.newDirectoryStream(directory,".stats-*.tmp")) {
+                for (var path : abandoned) Files.deleteIfExists(path);
+            }
             boolean damaged = false;
+            int legacyMissing = 0;
             try (var files = Files.newDirectoryStream(directory,"*.tsv")) {
                 for (var path : files) {
-                    Result result;
-                    try { result = read(path); }
+                    Stored saved;
+                    try { saved = read(path); }
                     catch (IOException | RuntimeException failure) {
                         damaged = true;
                         var quarantine = directory.resolve("quarantine");
@@ -177,14 +219,24 @@ final class MatchArchive implements AutoCloseable {
                         warn("손상된 경기 파일을 격리했습니다 " + path.getFileName(),failure);
                         continue;
                     }
+                    var result = saved.result();
                     if (expired(result.ended())) {
+                        checkpoint.accept("PRUNE");
                         Files.deleteIfExists(path);
                         index.remove(result.id());
-                    } else addIndex(new Header(result));
+                    } else {
+                        addIndex(new Header(result));
+                        if (analytics != null && operating(result) && saved.statistics().isEmpty() && !analytics.hasFile(result.id()))
+                            legacyMissing++;
+                        publish(saved);
+                    }
                 }
             }
+            incompleteLegacy = legacyMissing;
+            orphanStatistics = analytics == null ? 0 : analytics.withoutResult(id -> Files.isRegularFile(path(id),LinkOption.NOFOLLOW_LINKS));
             synchronized (this) {
-                status = pending.isEmpty() && !damaged && isolated == 0 ? "PASS" : "WARN · 미저장 또는 격리 기록";
+                status = pending.isEmpty() && !damaged && isolated == 0 && incompleteLegacy == 0 && orphanStatistics == 0
+                        ? "PASS" : "WARN · 미저장, 격리 또는 원장 불일치";
             }
         } catch (IOException | RuntimeException failure) { warn("경기 기록 확인 실패",failure); }
         finally { checked = Instant.now(); }
@@ -195,34 +247,40 @@ final class MatchArchive implements AutoCloseable {
         logger.log(java.util.logging.Level.WARNING,message,failure);
     }
 
-    private static List<String> encode(Result r) {
+    private static List<String> encode(Result r,List<String> statistics) {
         var lines = new ArrayList<String>();
-        lines.add(String.join("\t","1",r.id.toString(),text(r.plugin),text(r.rules),r.started.toString(),
+        lines.add(String.join("\t",statistics.isEmpty() ? "1" : "2",r.id.toString(),text(r.plugin),text(r.rules),r.started.toString(),
                 r.ended.toString(),r.mode.name(),r.outcome.name(),r.winner == null ? "-" : r.winner.toString(),""+r.elapsed));
         r.players.values().stream().sorted(Comparator.comparing(PlayerResult::id)).forEach(p -> lines.add(String.join("\t",
                 "p",p.id.toString(),""+p.rank,""+p.kills,""+p.deaths,""+p.lives,""+p.survival,""+p.dealt,
                 ""+p.received,""+p.healed,""+p.shield,""+p.level,""+p.levelCurrent,""+p.casts,""+p.supplies,
                 text(String.join("\n",p.augments)),text(String.join("\n",p.attained)))));
         new TreeMap<>(r.supplyEvents).forEach((key,value) -> lines.add("s\t"+key+"\t"+value));
+        for (String line : statistics) lines.add("a\t"+text(line));
         return lines;
     }
     private static String text(String value) { return Base64.getUrlEncoder().encodeToString(value.getBytes(java.nio.charset.StandardCharsets.UTF_8)); }
     private static String decode(String value) { return new String(Base64.getUrlDecoder().decode(value),java.nio.charset.StandardCharsets.UTF_8); }
     private static List<String> list(String value) { return decode(value).lines().toList(); }
 
-    private static Result read(Path file) throws IOException {
+    private static Stored read(Path file) throws IOException {
         if (!Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS) || Files.size(file)>MAX_BYTES)
             throw new IOException("Invalid or oversized match file");
         var lines = Files.readAllLines(file);
         if (lines.isEmpty()) throw new IOException("Missing match header");
         var h = lines.getFirst().split("\t",-1);
-        if (h.length != 10 || !h[0].equals("1")) throw new IOException("Unsupported match schema");
+        if (h.length != 10 || !Set.of("1","2").contains(h[0])) throw new IOException("Unsupported match schema");
         UUID id = UUID.fromString(h[1]);
         if (!file.getFileName().toString().equals(id+".tsv")) throw new IOException("Match filename mismatch");
         var players = new LinkedHashMap<UUID,PlayerResult>();
         var supply = new TreeMap<String,Long>();
+        var statistics = new ArrayList<String>();
         for (int i=1; i<lines.size(); i++) {
             var p = lines.get(i).split("\t",-1);
+            if (h[0].equals("2") && p.length == 2 && p[0].equals("a")) {
+                statistics.add(decode(p[1]));
+                continue;
+            }
             if (p.length == 3 && p[0].equals("s") && p[1].matches("[a-z0-9_.-]+") && Long.parseLong(p[2]) >= 0
                     && supply.putIfAbsent(p[1],Long.parseLong(p[2])) == null) continue;
             if (p.length != 17 || !p[0].equals("p") || !Set.of("true","false").contains(p[12]))
@@ -234,9 +292,13 @@ final class MatchArchive implements AutoCloseable {
                     Integer.parseInt(p[13]),Integer.parseInt(p[14]),list(p[15]),list(p[16]));
             if (players.putIfAbsent(participant,row) != null) throw new IOException("Duplicate player result");
         }
-        return new Result(id,decode(h[2]),decode(h[3]),Instant.parse(h[4]),Instant.parse(h[5]),
+        var result = new Result(id,decode(h[2]),decode(h[3]),Instant.parse(h[4]),Instant.parse(h[5]),
                 Mode.valueOf(h[6]),Outcome.valueOf(h[7]),h[8].equals("-") ? null : UUID.fromString(h[8]),
                 Long.parseLong(h[9]),players,supply);
+        if (h[0].equals("2") && (statistics.isEmpty() || !operating(result)
+                || !AugmentHistory.validBundle(id,players.size(),result.ended(),statistics)))
+            throw new IOException("Missing or disallowed committed statistics payload");
+        return new Stored(result,List.copyOf(statistics));
     }
 
     @Override public void close() {

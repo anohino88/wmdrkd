@@ -77,10 +77,25 @@ public final class PaperArt implements Listener {
     private final Map<String,Long> earlyReasons = new HashMap<>();
     private long missingParts;
 
+    private static final class SignatureMetrics {
+        long requests, models, fallback, planned, played, hold, partsMissing;
+        final Map<String,Long> early = new java.util.TreeMap<>();
+
+        @Override public String toString() {
+            return requests+"/"+models+"/"+fallback+"/"+planned+"/"+played+"/"+hold+"/"+partsMissing+"/"+early;
+        }
+    }
+    private final Map<String,SignatureMetrics> signatureMetrics = new java.util.TreeMap<>();
+
     private void removeAnimation(Animation animation,String reason) {
         int duration = animation.duration();
         long age = Math.min(duration,tick-animation.began());
         playedTicks += age;
+        if (animation.signature() != null) {
+            var stats = signatureMetrics.computeIfAbsent(animation.signature().id(),ignored -> new SignatureMetrics());
+            stats.played += age;
+            if (age < duration) stats.early.merge(reason,1L,Long::sum);
+        }
         if (age >= duration) completedRoots++;
         else {
             earlyRoots++;
@@ -645,10 +660,15 @@ public final class PaperArt implements Listener {
         if (signature == null || !playable.test(player) || !player.getWorld().equals(at.getWorld()) || !at.isChunkLoaded()
                 || noVisual.contains(effect) && (!sound || quiet.contains(effect))) return;
         if (!noVisual.contains(effect) && PlayerUi.enabled(player,PlayerUi.Option.PARTICLES)) {
+            var stats = signatureMetrics.computeIfAbsent(id,ignored -> new SignatureMetrics());
+            stats.requests++;
             if (PlayerUi.quality(player) != PlayerUi.Quality.LOW && custom(player) && !PlayerUi.reducedFlash(player)
                     && displaysAvailable && displayCount() < MAX_DISPLAYS) {
                 render(player,at,"sig_" + signature.shape(),MOTIONS.getOrDefault(motifs.getProperty(effect,"rune"),PULSE),signature);
-            } else spark(player,at,signatureParticle(effect));
+            } else {
+                stats.fallback++;
+                spark(player,at,signatureParticle(effect));
+            }
         }
         if (sound && !quiet.contains(effect)) locationSound(player,at,signature.sound(),cueFallback(signature.sound()));
     }
@@ -1138,6 +1158,8 @@ public final class PaperArt implements Listener {
         var previous = cues.remove(key);
         if (previous != null) removeAnimation(previous,"replaced");
         if (displayCount() >= MAX_DISPLAYS) return;
+        var effectMetrics = signature == null ? null :
+                signatureMetrics.computeIfAbsent(signature.id(),ignored -> new SignatureMetrics());
         ItemDisplay display = null;
         List<Layer> ornaments = new ArrayList<>();
         try {
@@ -1149,7 +1171,9 @@ public final class PaperArt implements Listener {
                 var parts = (pacing == ArtPacing.LEGACY ? legacyRigs : rigs)
                         .getOrDefault(signature.id(),List.of());
                 int count = Math.min(Math.min(layers,parts.size()),MAX_DISPLAYS - 1 - displayCount());
-                missingParts += Math.min(layers,parts.size()) - count;
+                int absent = Math.min(layers,parts.size()) - count;
+                missingParts += absent;
+                effectMetrics.partsMissing += absent;
                 for (int index = 0; index < count; index++) {
                     var original = parts.get(index);
                     var part = new ArtRig.Part(original.model(),pacing.frames(original.frames(),preview));
@@ -1161,7 +1185,13 @@ public final class PaperArt implements Listener {
             var animation = new Animation(viewer,display,at,tick,motion,ornaments,signature);
             cues.put(key,animation);
             plannedTicks += animation.duration();
-            if (signature != null) plannedHoldTicks += signature.visibleTicks();
+            if (effectMetrics != null) {
+                int hold = signature.visibleTicks();
+                plannedHoldTicks += hold;
+                effectMetrics.models++;
+                effectMetrics.planned += animation.duration();
+                effectMetrics.hold += hold;
+            }
             if (motif.startsWith("proc/")) nextCue.put(key,tick + 20);
             viewer.showEntity(plugin,display);
             peakDisplays = Math.max(peakDisplays,displayCount());
@@ -1215,7 +1245,8 @@ public final class PaperArt implements Listener {
                 + " early_effect_end=" + earlyReasons.getOrDefault("effect_end",0L)
                 + " early_visibility_or_lifecycle=" + earlyReasons.getOrDefault("visibility_or_lifecycle",0L)
                 + " missing_parts=" + missingParts
-                + " private_particle_sends=" + privateParticles + " " + combat.metrics();
+                + " private_particle_sends=" + privateParticles + " " + combat.metrics()
+                + (signatureMetrics.isEmpty() ? "" : " signatures=" + signatureMetrics);
     }
 
     void tick() {
@@ -1505,5 +1536,6 @@ public final class PaperArt implements Listener {
         peakDisplays = 0;
         plannedTicks = playedTicks = plannedHoldTicks = completedRoots = earlyRoots = missingParts = 0;
         earlyReasons.clear();
+        signatureMetrics.clear();
     }
 }

@@ -197,6 +197,35 @@ def animate(pivot,frames,root=None):
             point.interpolation = "LINEAR"
 
 
+if "--phase821-part5" in args[3:]:
+    materials = {}
+    scene.cycles.samples = 3
+    scene.render.resolution_x = scene.render.resolution_y = 128
+    camera.ortho_scale = 52
+    eye.location = (25,-37,25)
+    eye.rotation_euler = (Vector((0,-4,7))-eye.location).to_track_quat("-Z","Y").to_euler()
+    keys = ("earthquake_mage","bomb_impact","steel_heart","infinite_barrage","life_echo","sword_wind")
+    for phase,folder,assets in (("before",baseline,previous),("after",project,current)):
+        def tracks(filename):
+            return {columns[0]:[tuple(map(float,point.split(","))) for point in columns[-1].split(";")]
+                    for row in (folder/"src/main/resources"/filename).read_text().splitlines()
+                    if row and not row.startswith("#") for columns in [row.split("|")]}
+        roots, parts = tracks("art-signatures.tsv"), tracks("arcane-parts.tsv")
+        for key in keys:
+            track = roots[key]
+            groups = []
+            shape = "bomb_alchemy" if key == "bomb_impact" else key
+            for part in ["sig_"+shape]+[p for p in parts if p.startswith("rig_"+key+"_")]:
+                group,anchor = create(assets,phase+" · "+part,model(assets,"fx/"+part))
+                groups.append(group)
+                if part in parts: animate(anchor,parts[part],track)
+                else: animate(anchor,track)
+            for tick in range(0,int(track[-1][0]),2):
+                scene.frame_set(tick+1)
+                render(f"{phase}-{key}-{tick:03}")
+            for group in groups: group.hide_render = True
+    sys.exit(0)
+
 if "--phase821-part3" in args[3:]:
     materials = {}
     scene.cycles.samples = 3

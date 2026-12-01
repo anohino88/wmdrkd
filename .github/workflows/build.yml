@@ -55,6 +55,19 @@ jobs:
           name: augmentwild-jar
           path: build/libs/*.jar
           if-no-files-found: error
+      - name: Build the portable release candidate and verify the public pack
+        run: python3 scripts/package-phase821.py build/libs/AugmentWild-0.1.0-SNAPSHOT.jar build/release/augmentwild-8.2.1-candidate.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: augmentwild-8.2.1-candidate
+          path: build/release/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: archive-crash-test-results
+          path: build/test-results/test/TEST-io.github.augmentwild.paper.ArchiveProcessTest.xml
+          if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         with:
           name: paper-probe-jar
@@ -78,7 +91,7 @@ jobs:
   paper-smoke:
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 32
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4

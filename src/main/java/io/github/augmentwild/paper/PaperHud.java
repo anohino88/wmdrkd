@@ -59,7 +59,11 @@ final class PaperHud {
     java.util.List<CombatEvent> events(UUID id) { return history.events(id); }
 
     void record(Player p,CombatEvent event,String text) {
-        history.record(p.getUniqueId(),event,UTC.format(event.occurred()) + "  " + text);
+        history.record(p.getUniqueId(),event,text);
+    }
+
+    void recordDamage(Player p,CombatEvent event,String text) {
+        history.recordDamage(p.getUniqueId(),event,text);
     }
 
     void record(Player p, String text) {

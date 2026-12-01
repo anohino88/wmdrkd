@@ -54,13 +54,26 @@ final class CombatCinematics {
     private record Key(UUID source, UUID target, UUID origin, String effect, Form form, UUID world, int x, int y, int z) {}
     private record Cue(Key key, Key visual, Player source, Player target, Location point, Point coordinates,
                        double radius, boolean particles, boolean sound) {}
-    private record View(Location feet, Location eye, Point coordinates) {
-        View(Location feet, Location eye) { this(feet,eye,new Point(eye)); }
+    private static final class View {
+        final Location feet, eye;
+        final Point coordinates;
+        final Map<Point,Boolean> sight = new HashMap<>();
+        final PlayerUi.Quality quality;
+        final boolean particles, sound, model;
+        View(Player player,Predicate<Player> packed) {
+            feet = player.getLocation();
+            eye = player.getEyeLocation();
+            coordinates = new Point(eye);
+            quality = PlayerUi.quality(player);
+            particles = PlayerUi.enabled(player,PlayerUi.Option.PARTICLES);
+            sound = PlayerUi.enabled(player,PlayerUi.Option.SOUND);
+            model = particles && quality != PlayerUi.Quality.LOW && packed.test(player) && !PlayerUi.reducedFlash(player);
+        }
     }
     private record Point(double x, double y, double z) {
         Point(Location location) { this(location.getX(),location.getY(),location.getZ()); }
     }
-    private record SightRay(UUID world, Point from, Point to) {}
+    private record RingPoint(Location location,boolean loaded) {}
     private record Display(Cue cue, ItemDisplay model, List<Player> viewers, long started) {}
     @FunctionalInterface interface Spawn {
         ItemDisplay model(Location point, String name, Transformation pose);
@@ -81,7 +94,6 @@ final class CombatCinematics {
     private record Audible(UUID listener, UUID source, Form form) {}
     private final Map<Audible,Long> recentSounds = new HashMap<>();
     private final Map<UUID,View> views = new HashMap<>();
-    private final Map<SightRay,Boolean> sight = new HashMap<>();
     private final Map<UUID,Integer> particleBudget = new HashMap<>();
     private final Map<UUID,Integer> ringBudget = new HashMap<>();
     private final Map<UUID,Integer> soundBudget = new HashMap<>();
@@ -165,17 +177,20 @@ final class CombatCinematics {
     }
 
     private boolean seesCached(View viewer, Location point, Point coordinates) {
-        var ray = new SightRay(viewer.eye.getWorld().getUID(),viewer.coordinates,coordinates);
-        return sight.computeIfAbsent(ray,unused -> sees(viewer.eye,point));
+        Boolean cached = viewer.sight.get(coordinates);
+        if (cached != null) return cached;
+        boolean visible = sees(viewer.eye,point);
+        viewer.sight.put(coordinates,visible);
+        return visible;
     }
 
     private View view(Player player) {
-        return views.computeIfAbsent(player.getUniqueId(),unused -> new View(player.getLocation(),player.getEyeLocation()));
-    }
-
-    private void clearSight() {
-        views.clear();
-        sight.clear();
+        UUID id = player.getUniqueId();
+        var existing = views.get(id);
+        if (existing != null) return existing;
+        var created = new View(player,packed);
+        views.put(id,created);
+        return created;
     }
 
     private double distanceSquared(Player viewer, Cue cue) {
@@ -203,7 +218,7 @@ final class CombatCinematics {
         if (!running.getAsBoolean()) { clear(); return; }
         soundBudget.clear();
         ringBudget.clear();
-        clearSight();
+        views.clear();
         particleBudget.clear();
         for (var iterator = active.iterator(); iterator.hasNext();) {
             Display display = iterator.next();
@@ -251,6 +266,8 @@ final class CombatCinematics {
         Boolean needsModel = lingering ? false : null;
         if (lingering) mergedModels++;
         boolean targetSaw = false;
+        // One cue can share its exact sample geometry across the audience; LOS remains per observer.
+        RingPoint[][] rings = cue.radius > 0 && cue.particles ? new RingPoint[33][] : null;
         for (Player viewer : audience.nearby(cue.point)) {
             double distance = distanceSquared(viewer,cue);
             if (distance > RANGE * RANGE || !visible(viewer,cue)) continue;
@@ -266,11 +283,11 @@ final class CombatCinematics {
                     modelShown = true;
                 }
             }
-            if (!modelShown && cue.particles && (cue.key.form == Form.DANGER || PlayerUi.enabled(viewer,PlayerUi.Option.PARTICLES))) {
+            if (!modelShown && cue.particles && (cue.key.form == Form.DANGER || view(viewer).particles)) {
                 particle(viewer,cue.key.form.particle,cue.point,1);
                 fallback++;
             }
-            if (cue.radius > 0 && cue.particles) ring(viewer,cue);
+            if (rings != null) ring(viewer,cue,rings);
             if (cue.sound) sound(viewer,cue.key.source,cue.key.form,cue.point);
         }
         // A concealed source may give the victim generic feedback solely at their current position.
@@ -371,29 +388,36 @@ final class CombatCinematics {
 
     private boolean modelFor(Player viewer,double distance) {
         if (distance > RANGE * RANGE) return false;
-        var quality = PlayerUi.quality(viewer);
-        int range = quality == PlayerUi.Quality.STANDARD ? 17 : RANGE;
-        return distance <= range * range && quality != PlayerUi.Quality.LOW && packed.test(viewer)
-                && !PlayerUi.reducedFlash(viewer) && PlayerUi.enabled(viewer,PlayerUi.Option.PARTICLES);
+        var view = view(viewer);
+        int range = view.quality == PlayerUi.Quality.STANDARD ? 17 : RANGE;
+        return distance <= range * range && view.model;
     }
 
-    private void ring(Player viewer,Cue cue) {
-        if (cue.key.form != Form.DANGER && !PlayerUi.enabled(viewer,PlayerUi.Option.PARTICLES)) return;
+    private void ring(Player viewer,Cue cue,RingPoint[][] rings) {
+        var view = view(viewer);
+        if (cue.key.form != Form.DANGER && !view.particles) return;
         var id = viewer.getUniqueId();
-        int count = Math.min(PlayerUi.quality(viewer).samples,32 - ringBudget.getOrDefault(id,0));
+        int count = Math.min(view.quality.samples,32 - ringBudget.getOrDefault(id,0));
         if (count <= 0) return;
         ringBudget.merge(id,count,Integer::sum);
-        var eye = view(viewer).eye;
+        var eye = view.eye;
         boolean bypassesSendCap = cue.key.form.particle == Form.DANGER.particle;
+        RingPoint[] points = rings[count];
+        if (points == null) rings[count] = points = new RingPoint[count];
         for (int index = 0; index < count; index++) {
             // Reserve the same samples as before, but do not ray trace particles that the send cap rejects.
             if (!bypassesSendCap && particleBudget.getOrDefault(id,0) >= MAX_COSMETIC_PARTICLES) {
                 suppressedRingSamples += count - index;
                 break;
             }
-            double angle = Math.TAU * index / count;
-            var at = cue.point.clone().add(cue.radius*Math.cos(angle),.15,cue.radius*Math.sin(angle));
-            if (at.isChunkLoaded() && eye.distanceSquared(at) <= RANGE * RANGE) {
+            var point = points[index];
+            if (point == null) {
+                double angle = Math.TAU * index / count;
+                var at = cue.point.clone().add(cue.radius*Math.cos(angle),.15,cue.radius*Math.sin(angle));
+                points[index] = point = new RingPoint(at,at.isChunkLoaded());
+            }
+            var at = point.location();
+            if (point.loaded() && eye.distanceSquared(at) <= RANGE * RANGE) {
                 ringRays++;
                 if (sees(eye,at)) particle(viewer,cue.key.form.particle,at,1);
             }
@@ -411,7 +435,7 @@ final class CombatCinematics {
     }
 
     private void sound(Player viewer,UUID source,Form form,Location at) {
-        if (form.sound == null || !PlayerUi.enabled(viewer,PlayerUi.Option.SOUND) || soundBudget.getOrDefault(viewer.getUniqueId(),0) >= MAX_SOUNDS) return;
+        if (form.sound == null || !view(viewer).sound || soundBudget.getOrDefault(viewer.getUniqueId(),0) >= MAX_SOUNDS) return;
         var key = new Audible(viewer.getUniqueId(),source,form);
         if (recentSounds.containsKey(key)) return;
         recentSounds.put(key,tick+(form == Form.DANGER ? 30 : 4));
@@ -482,7 +506,7 @@ final class CombatCinematics {
         active.clear();
         soundBudget.clear();
         ringBudget.clear();
-        clearSight();
+        views.clear();
         particleBudget.clear();
     }
 

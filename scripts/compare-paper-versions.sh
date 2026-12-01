@@ -53,3 +53,4 @@ PY
     jfr summary "$out/$version.jfr" > "$out/$version-jfr.txt"
     jfr print --events jdk.ExecutionSample,jdk.ObjectAllocationSample --stack-depth 10 --json "$out/$version.jfr" > "$out/$version-profile.json"
 done
+python3 "$root/scripts/phase821-benchmark-summary.py" "$out"

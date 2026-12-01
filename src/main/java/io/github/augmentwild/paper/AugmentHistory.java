@@ -153,13 +153,16 @@ final class AugmentHistory implements AutoCloseable {
 
     private static Match read(Path path) throws IOException {
         if (!Files.isRegularFile(path,java.nio.file.LinkOption.NOFOLLOW_LINKS) || Files.size(path) > 512_000) throw new IOException("Oversized statistics");
-        List<String> lines = Files.readAllLines(path);
+        return decode(Files.readAllLines(path),path.getFileName().toString());
+    }
+
+    private static Match decode(List<String> lines,String filename) throws IOException {
         if (lines.isEmpty()) throw new IOException("Missing statistics header");
         String[] header = lines.getFirst().split("\\t",-1);
         if (header.length != 5 || !header[0].equals(Integer.toString(SCHEMA))
                 || !header[2].matches("[0-9]+(?:\\.[0-9]+){1,2}")) throw new IOException("Unknown statistics format");
         UUID id = UUID.fromString(header[1]);
-        if (!path.getFileName().toString().equals(id+".tsv")) throw new IOException("Statistics ID mismatch");
+        if (!filename.equals(id+".tsv")) throw new IOException("Statistics ID mismatch");
         int participants = Integer.parseInt(header[4]);
         if (participants < 2) throw new IOException("Invalid statistics roster");
         var rows = new TreeMap<String,Map<Metric,Double>>();
@@ -187,14 +190,71 @@ final class AugmentHistory implements AutoCloseable {
         return lines;
     }
 
+    static List<String> bundled(UUID id,int players,Instant ended,Snapshot snapshot) {
+        return encode(new Match(id,CURRENT,ended,players,snapshot));
+    }
+
+    static boolean validBundle(UUID id,int roster,Instant ended,List<String> lines) throws IOException {
+        var match = decode(lines,id+".tsv");
+        return match.version().equals(CURRENT) && match.participants() == roster && match.ended().equals(ended);
+    }
+
+    long withoutResult(java.util.function.Predicate<UUID> hasResult) {
+        if (!Files.isDirectory(directory)) return 0;
+        long count = 0;
+        try (var files = Files.newDirectoryStream(directory,"*.tsv")) {
+            for (var file : files) {
+                if (!Files.isRegularFile(file,java.nio.file.LinkOption.NOFOLLOW_LINKS) || Files.size(file)>512_000) continue;
+                try (var reader = Files.newBufferedReader(file)) {
+                    String header = reader.readLine();
+                    if (header == null) continue;
+                    var fields = header.split("\t",-1);
+                    if (fields.length != 5 || !fields[2].equals(CURRENT)) continue;
+                    if (file.getFileName().toString().equals(fields[1]+".tsv")
+                            && Instant.parse(fields[3]).isAfter(Instant.now().minus(retentionDays,ChronoUnit.DAYS))
+                            && !hasResult.test(UUID.fromString(fields[1]))) count++;
+                } catch (java.time.DateTimeException | IllegalArgumentException malformed) {
+                    // The analytics loader separately diagnoses malformed ledger files.
+                }
+            }
+        } catch (IOException failure) { warn("원장 대조 실패",failure); }
+        return count;
+    }
+
+    void replay(UUID id,List<String> lines) throws IOException {
+        var match = decode(lines,id+".tsv");
+        if (!Files.isRegularFile(directory.resolve(id+".tsv"),java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                && !async(() -> store(match))) retainFailed(match);
+    }
+
+    boolean hasFile(UUID id) {
+        return Files.isRegularFile(directory.resolve(id+".tsv"),java.nio.file.LinkOption.NOFOLLOW_LINKS);
+    }
+
     static void write(Path target,List<String> lines) throws IOException {
+        write(target,lines,ignored -> {});
+    }
+
+    static void write(Path target,List<String> lines,java.util.function.Consumer<String> checkpoint) throws IOException {
         var temporary = Files.createTempFile(target.getParent(),".stats-",".tmp");
         try {
-            Files.write(temporary,lines);
+            try (var writer = Files.newBufferedWriter(temporary)) {
+                for (int i=0;i<lines.size();i++) {
+                    writer.write(lines.get(i));
+                    writer.newLine();
+                    if (i==0) {
+                        writer.flush();
+                        checkpoint.accept("TEMP_WRITING");
+                    }
+                }
+            }
             try (var written = java.nio.channels.FileChannel.open(temporary,java.nio.file.StandardOpenOption.WRITE)) {
                 written.force(true);
             }
+            checkpoint.accept("SYNCED");
+            checkpoint.accept("BEFORE_MOVE");
             Files.move(temporary,target,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+            checkpoint.accept("AFTER_MOVE");
         } finally { Files.deleteIfExists(temporary); }
     }
 
