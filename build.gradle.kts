@@ -7,7 +7,11 @@ repositories {
     mavenCentral()
     exclusiveContent {
         forRepository { maven("https://repo.papermc.io/repository/maven-public/") }
-        filter { includeGroup("io.papermc.paper") }
+        filter {
+            includeGroup("io.papermc.paper")
+            includeModule("com.mojang","brigadier")
+            includeModule("net.md-5","bungeecord-chat")
+        }
     }
 }
 
